@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Bricolage_Grotesque, Gochi_Hand, JetBrains_Mono } from "next/font/google";
+import { PageTransition } from "./PageTransition";
 import "./globals.css";
 
 const bricolage = Bricolage_Grotesque({ variable: "--font-bricolage", subsets: ["latin"] });
@@ -27,7 +28,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           }}
         />
       </head>
-      <body className="font-sans">{children}</body>
+      <body className="font-sans">
+        <PageTransition>{children}</PageTransition>
+      </body>
     </html>
   );
 }
