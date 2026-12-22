@@ -5,6 +5,8 @@ import gsap from "gsap";
 import { useGSAP } from "@gsap/react";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { SplitText } from "gsap/SplitText";
+import { BULB, Doodle } from "./Doodle";
+import { TransitionLink } from "./PageTransition";
 
 gsap.registerPlugin(useGSAP, ScrollTrigger, SplitText);
 
@@ -13,10 +15,8 @@ type Safe = (fn: Handler) => Handler;
 
 /* ---------- content ---------- */
 
-const LOOP = "M14,34 C8,10 92,2 116,22 C134,40 92,60 52,58 C16,56 2,38 24,16";
-
 const VALUES = [
-  { n: "01", title: "Illuminate", desc: "Menerangi ide dan potensi bisnis. Kami bantu temukan peluang dan ubah ide jadi solusi yang punya arah.", path: "M30,8 C18,8 12,18 14,28 C15,36 22,40 23,46 L37,46 C38,40 45,36 46,28 C48,18 42,8 30,8 M24,52 L36,52" },
+  { n: "01", title: "Illuminate", desc: "Menerangi ide dan potensi bisnis. Kami bantu temukan peluang dan ubah ide jadi solusi yang punya arah.", path: BULB },
   { n: "02", title: "Innovate", desc: "Teknologi, kreativitas, dan strategi digabung jadi solusi yang relevan, efektif, dan berkelanjutan.", path: "M30,4 L30,56 M4,30 L56,30 M12,12 L48,48 M48,12 L12,48" },
   { n: "03", title: "Empower", desc: "Brand makin kuat, operasional makin efisien, bisnis makin siap bersaing dan tumbuh.", path: "M6,52 L22,34 L32,44 L52,14 M38,14 L52,14 L52,28" },
 ];
@@ -39,42 +39,6 @@ const STEPS = [
   { n: "3.", title: "Bikin", desc: "Proses desain dan development, update tiap minggu." },
   { n: "4.", title: "Rilis", desc: "Hasil akhir siap pakai, lengkap dengan pendampingan." },
 ];
-
-/* ---------- pieces ---------- */
-
-// Hand-drawn stroke. `hover` strokes start hidden and are drawn by their [data-draw] host;
-// the rest start drawn (final state) and are animated by the hero intro.
-function Doodle({
-  d = LOOP,
-  viewBox = "0 0 130 64",
-  className = "",
-  width = 2.5,
-  stretch = true,
-  hover = true,
-}: { d?: string; viewBox?: string; className?: string; width?: number; stretch?: boolean; hover?: boolean }) {
-  return (
-    <svg
-      aria-hidden
-      viewBox={viewBox}
-      preserveAspectRatio={stretch ? "none" : undefined}
-      className={`pointer-events-none overflow-visible ${className}`}
-    >
-      <path
-        className={hover ? "doodle-h" : "doodle-intro"}
-        data-anim={hover ? undefined : ""}
-        pathLength={100}
-        d={d}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={width}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeDasharray="100 200"
-        strokeDashoffset={hover ? 100 : 0}
-      />
-    </svg>
-  );
-}
 
 const h2 = "m-0 font-extrabold text-[clamp(40px,6vw,84px)] leading-[0.95] tracking-[-0.04em]";
 const pad = "px-[clamp(20px,4vw,56px)] py-[clamp(56px,8vw,112px)]";
@@ -321,7 +285,7 @@ export default function Home() {
         .timeline()
         .to(b, { scale: 0.88, duration: 0.08, ease: "power2.in" })
         .to(b, { scale: 1, duration: 0.7, ease: "elastic.out(1.2,0.35)" });
-      gsap.to(b.querySelector(".rays"), { strokeDashoffset: next ? 0 : 100, duration: next ? 0.45 : 0.25, ease: "power2.out" });
+      gsap.fromTo(b.querySelector(".rays"), { strokeDashoffset: next ? 100 : 0 }, { strokeDashoffset: next ? 0 : 100, duration: next ? 0.45 : 0.25, ease: "power2.out" });
       gsap.fromTo(b.querySelector(".glass"), { scale: 1 }, { scale: next ? 1.12 : 0.94, duration: 0.12, yoyo: true, repeat: 1, transformOrigin: "50% 60%" });
     })();
 
@@ -341,10 +305,10 @@ export default function Home() {
           <a href="#layanan">layanan</a>
           <a href="#nilai">tentang</a>
           <a href="#klien">klien</a>
-          <a href="#konsul" data-draw data-magnet className="relative inline-block px-[18px] py-2.5">
+          <TransitionLink href="/contact-us" data-draw data-magnet className="relative inline-block px-[18px] py-2.5">
             konsul gratis
             <Doodle className="absolute -inset-x-2.5 -inset-y-1.5 h-[calc(100%+12px)] w-[calc(100%+20px)] text-ink" />
-          </a>
+          </TransitionLink>
         </div>
       </nav>
 
@@ -354,7 +318,7 @@ export default function Home() {
           <div data-anim className="hero-note origin-left self-start font-hand text-[26px]" style={{ transform: "rotate(-3deg)" }}>
             deepa = cahaya, pelita ✎
           </div>
-          <h1 className="m-0 text-balance text-[clamp(52px,7.4vw,112px)] font-extrabold leading-[0.92] tracking-[-0.045em]">
+          <h1 className="m-0 text-balance text-[clamp(44px,6vw,92px)] font-extrabold leading-[0.92] tracking-[-0.045em]">
             <span data-anim className="hero-line block">
               <span className="relative z-0 inline-block">
                 Illuminate
@@ -374,9 +338,9 @@ export default function Home() {
             Partner digital yang nyatuin teknologi dan kreativitas. Website, aplikasi, dan branding yang bikin bisnis Kakak gampang diingat.
           </p>
           <div className="flex flex-wrap items-center gap-4">
-            <a data-anim data-magnet href="#konsul" className="hero-sub rounded-full bg-ink px-[30px] py-[18px] text-lg font-extrabold text-paper">
+            <TransitionLink data-anim data-magnet href="/contact-us" className="hero-sub rounded-full bg-ink px-[30px] py-[18px] text-lg font-extrabold text-paper">
               Konsultasi gratis
-            </a>
+            </TransitionLink>
             <a data-anim data-magnet href="#layanan" className="hero-sub rounded-full border-2 border-ink px-7 py-4 text-lg font-medium">
               Lihat layanan
             </a>
@@ -404,7 +368,7 @@ export default function Home() {
               onClick={toggleBulb}
               title="nyalain idenya"
               aria-pressed={lit}
-              className={`flex h-[170px] w-[150px] cursor-pointer flex-col items-center justify-center gap-1 rounded-3xl border-[2.5px] border-ink p-0 shadow-[6px_6px_0_#141312] transition-colors duration-300 ${lit ? "bg-sky" : "bg-paper"}`}
+              className={`flex h-[170px] w-[150px] cursor-pointer flex-col items-center justify-center gap-1 rounded-3xl border-[2.5px] border-ink p-0 shadow-[6px_6px_0_#141312] transition-colors duration-300 ${lit ? "bg-orange" : "bg-paper"}`}
               style={{ transform: "rotate(-6deg)" }}
             >
               <svg aria-hidden viewBox="0 0 80 100" className="wiggle h-24 w-[76px] origin-top overflow-visible">
@@ -416,7 +380,7 @@ export default function Home() {
                   strokeLinejoin="round"
                 />
                 <path d="M30,78 L50,78 M32,86 L48,86 M36,94 L44,94" fill="none" stroke="#141312" strokeWidth={3} strokeLinecap="round" />
-                <path className="rays" pathLength={100} d="M40,-6 L40,-16 M8,8 L0,0 M72,8 L80,0 M-2,40 L-12,40 M82,40 L92,40" fill="none" stroke="#141312" strokeWidth={3} strokeLinecap="round" strokeDasharray="100 200" strokeDashoffset={100} />
+                <path className="rays" pathLength={100} d="M40,-6 L40,-16 M8,8 L0,0 M72,8 L80,0 M-2,40 L-12,40 M82,40 L92,40" fill="none" stroke="#141312" strokeWidth={3} strokeLinecap="round" strokeDasharray="100 200" strokeDashoffset={lit ? 0 : 100} />
               </svg>
               <span className="font-hand text-lg text-ink">{lit ? "ide: ON" : "klik aku"}</span>
             </button>
@@ -497,7 +461,7 @@ export default function Home() {
       </section>
 
       {/* process */}
-      <section data-ink="#141312" className={`flex flex-col gap-12 bg-sky ${pad}`}>
+      <section data-ink="#141312" className={`flex flex-col gap-12 bg-orange ${pad}`}>
         <div className="flex flex-wrap items-end justify-between gap-6">
           <h2 data-anim data-split className={h2}>Cara kami kerja</h2>
           <div className="font-hand text-2xl" style={{ transform: "rotate(-3deg)" }}>simpel, transparan, tepat waktu</div>

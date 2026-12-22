@@ -1,36 +1,63 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# DEEPA Studio
 
-## Getting Started
+Next.js 16 site + internal studio (`/studio`) with login, backed by SQLite through Prisma.
 
-First, run the development server:
+## Run locally
+
+Needs Node >= 20.19.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install                # also runs `prisma generate`
+cp .env.example .env       # optional for local dev: defaults work as-is
+npm run dev                # applies migrations, then starts http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+- The database is created at `data/deepa.db` on first run. Delete that file to start fresh.
+- Open http://localhost:3000/login. With no users yet you are sent to `/setup` to create the first admin.
+- Without SMTP settings, invite and reset emails are printed in the terminal, so you can click the links from there.
+- Change the schema: edit `prisma/schema.prisma`, then `npm run db:migrate`. Browse data: `npm run db:studio`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Deploy
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+The app runs as a long-lived Node server and stores data in a SQLite **file**, so the host needs a
+**persistent disk**: a VPS, or Railway / Render / Fly.io with a volume. Serverless hosts like Vercel or
+Netlify wipe the filesystem, so users and sessions would be lost (move to Turso/Postgres first if you want those).
 
-## Learn More
+1. Set environment variables on the host (see `.env.example`):
+   - `APP_URL` = your public URL, e.g. `https://studio.example.com` (**required**: emailed links are not sent without it)
+   - `DATABASE_URL` = a path on the persistent disk, e.g. `file:/data/deepa.db`
+   - `ADMIN_EMAIL` + `ADMIN_PASSWORD` so the first admin is created at boot and `/setup` is never open to the public
+   - `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `CONTACT_EMAIL_FROM` to send real emails
+2. Build and start:
 
-To learn more about Next.js, take a look at the following resources:
+   ```bash
+   npm ci
+   npm run build
+   npm start                # applies pending migrations, then serves on $PORT (default 3000)
+   ```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+3. Put it behind HTTPS (the host's proxy, or Caddy/nginx on a VPS). Login cookies are marked `Secure` when the
+   proxy sends `X-Forwarded-Proto: https`.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+On a plain VPS, keep it running with a process manager, e.g. `pm2 start npm --name deepa -- start`.
+To update: `git pull && npm ci && npm run build && pm2 restart deepa`. Back up the `.db` file regularly.
 
-## Deploy on Vercel
+## Internal Studio: login & roles
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+`/studio` (timeline, calendar, board) is an internal tool, unlinked from the landing page and protected by login.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- **Database:** [Prisma](https://www.prisma.io) with SQLite (libSQL driver adapter), a single file at `DATABASE_URL`
+  (default `file:./data/deepa.db`). No database server to run. Schema: `prisma/schema.prisma`; migrations are committed in
+  `prisma/migrations` and applied automatically by `npm run dev` / `npm start` (`prisma migrate deploy`). Needs Node >= 20.19.
+  Change the schema with `npm run db:migrate`; browse data with `npm run db:studio`.
+  To move to Postgres/MySQL later, change the datasource provider + `DATABASE_URL` and swap the adapter in `lib/db.ts`.
+- **First run:** open `/login`. With no users yet you are sent to `/setup` to create the first admin.
+  On a public deploy, set `ADMIN_EMAIL` + `ADMIN_PASSWORD` instead so `/setup` is never exposed.
+- **Roles:** `admin` (manages users at `/studio/users`) and `user`. Admins add users; the new user gets an
+  invite link (7 days) to choose their own password. Admins can also generate reset links and change roles.
+- **Account confirmation:** when an admin adds a user, an email "Konfirmasi akun" is sent through SMTP; the user confirms
+  by choosing a password.
+- **Forgot password:** `/forgot-password` sends a 1-hour single-use link. Set the `SMTP_*` variables + `APP_URL` (see `.env.example`) to email it;
+  otherwise it is printed to the server log (and admins can copy links from the Users page).
+
+> Studio items are still stored in each browser's localStorage, not in the database.
