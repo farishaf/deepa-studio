@@ -7,13 +7,16 @@ import { useGSAP } from "@gsap/react";
 import { Board } from "./Board";
 import { CalendarView } from "./Calendar";
 import { Timeline } from "./Timeline";
+import { useRouter } from "next/navigation";
+import { ItemModal } from "./ItemModal";
+import { shortDate } from "./ProjectPage";
 import {
-  actions, addDays, CHANNELS, diffDays, OWNERS, STATUSES, TYPES, todayISO, useStudio,
-  type Item, type ItemType, type Status,
+  actions, addDays, fromLegacy, hydrate, LEGACY_KEY, OWNERS, sampleData, summarize, TYPES, todayISO, useStudio,
+  type Item, type Project, type StudioData,
 } from "./store";
 import { logoutAction } from "@/app/(auth)/actions";
 import type { User } from "@/lib/users";
-import { D, DatePicker, Field, Modal, Pill, Popover, SearchIcon, Select, TextArea, TextInput, usePressFeedback } from "./ui";
+import { D, Pill, Popover, SearchIcon, Select, TextInput, usePressFeedback } from "./ui";
 
 type View = "timeline" | "calendar" | "board";
 const VIEWS: { id: View; label: string }[] = [
@@ -24,8 +27,17 @@ const VIEWS: { id: View; label: string }[] = [
 const OWNER_OPTS = [{ value: "", label: "Semua PIC" }, ...OWNERS.map((o) => ({ value: o, label: o }))];
 const TYPE_OPTS = [{ value: "", label: "Semua tipe" }, ...TYPES.map((t) => ({ value: t.id, label: t.label }))];
 
-export function StudioApp({ user }: { user: User }) {
-  const { items, ready } = useStudio();
+export function StudioApp({ user, initial }: { user: User; initial: StudioData }) {
+  // load the server's rows into the store once per mount (fresh on every visit)
+  useState(() => hydrate(initial));
+  const { projects, items: allItems, ready } = useStudio();
+  const router = useRouter();
+  // archived (finished) projects stay out of the summary and the views
+  const active = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  const items = useMemo(() => {
+    const ids = new Set(active.map((p) => p.id));
+    return allItems.filter((i) => ids.has(i.projectId));
+  }, [active, allItems]);
   // the view isn't rendered until the store is ready (client-only), so reading storage here can't mismatch hydration
   const [view, setView] = useState<View>(() => {
     try {
@@ -35,6 +47,16 @@ export function StudioApp({ user }: { user: User }) {
     return "timeline";
   });
   const [openId, setOpenId] = useState<string | null>(null);
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  // items an older version kept in this browser's localStorage, waiting to be moved into the database
+  const [legacy, setLegacy] = useState<unknown[] | null>(() => {
+    try {
+      const v = typeof window === "undefined" ? null : JSON.parse(localStorage.getItem(LEGACY_KEY) ?? "null");
+      return Array.isArray(v) && v.length ? v : null;
+    } catch {
+      return null;
+    }
+  });
   const [owner, setOwner] = useState("");
   const [type, setType] = useState("");
   const [q, setQ] = useState("");
@@ -75,16 +97,15 @@ export function StudioApp({ user }: { user: User }) {
   );
 
   const today = ready ? todayISO() : "";
-  const filtered = useMemo(
-    () =>
-      items.filter(
-        (i) =>
-          (!owner || i.owner === owner) &&
-          (!type || i.type === type) &&
-          (!q || (i.title + i.group + i.description).toLowerCase().includes(q.toLowerCase())),
-      ),
-    [items, owner, type, q],
-  );
+  const filtered = useMemo(() => {
+    const names = new Map(projects.map((p) => [p.id, p.name]));
+    return items.filter(
+      (i) =>
+        (!owner || i.owner === owner) &&
+        (!type || i.type === type) &&
+        (!q || (i.title + (names.get(i.projectId) ?? "") + i.description).toLowerCase().includes(q.toLowerCase())),
+    );
+  }, [projects, items, owner, type, q]);
 
   if (!ready) return <main className="grid min-h-screen place-items-center font-mono text-sm text-faint">Memuat studio…</main>;
 
@@ -95,22 +116,54 @@ export function StudioApp({ user }: { user: User }) {
     done: items.length ? Math.round((items.filter((i) => i.status === "done").length / items.length) * 100) : 0,
   };
 
-  const create = (start: string) => setOpenId(actions.add({ start, end: start }));
+  // new items land in the first active project (a "Umum" one is made if there is none)
+  const create = (start: string) => {
+    const id = actions.add({ start, end: start, projectId: active[0]?.id ?? actions.addProject({ name: "Umum" }) });
+    setCreatedId(id);
+    setOpenId(id);
+  };
+  const openProject = (id: string) => router.push(`/studio/projects/${id}`);
+  const newProject = async () => {
+    const id = actions.addProject();
+    await actions.settle();
+    openProject(id);
+  };
   const exportJson = () => {
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(items, null, 2)], { type: "application/json" }));
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ projects, items: allItems }, null, 2)], { type: "application/json" }));
     a.download = `deepa-studio-${today}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
   };
   const importJson = async (f: File) => {
+    let data: StudioData;
     try {
-      const data = JSON.parse(await f.text());
-      if (!Array.isArray(data) || data.some((d) => !d.id || !d.start || !d.end)) throw new Error();
-      if (confirm(`Ganti semua data dengan ${data.length} item dari file ini?`)) actions.replaceAll(data);
+      const raw = JSON.parse(await f.text());
+      // older exports are a bare item array grouped by name
+      data = Array.isArray(raw) ? fromLegacy(raw, []) : raw;
+      if (!Array.isArray(data.projects) || !Array.isArray(data.items)) throw new Error();
     } catch {
-      alert("File tidak valid.");
+      return alert("File tidak valid.");
     }
+    if (confirm(`Ganti SEMUA data tim dengan ${data.projects.length} project dan ${data.items.length} item dari file ini?`)) await actions.load(data, true);
+  };
+  const importLegacy = async () => {
+    if (!legacy) return;
+    let data: StudioData;
+    try {
+      data = fromLegacy(legacy, projects);
+    } catch {
+      return alert("Data lama tidak bisa dibaca.");
+    }
+    if (await actions.load(data, false)) {
+      try { localStorage.removeItem(LEGACY_KEY); } catch {}
+      setLegacy(null);
+    }
+  };
+  const dropLegacy = () => {
+    if (!confirm("Hapus data lama dari browser ini? Data di database tidak terpengaruh.")) return;
+    try { localStorage.removeItem(LEGACY_KEY); } catch {}
+    setLegacy(null);
   };
 
   return (
@@ -135,9 +188,7 @@ export function StudioApp({ user }: { user: User }) {
           ))}
         </nav>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <TextInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari…" aria-label="Cari item" icon={<SearchIcon />} className="w-44" />
-          <Select label="Filter PIC" value={owner} onChange={setOwner} options={OWNER_OPTS} className="w-36" />
-          <Select label="Filter tipe" value={type} onChange={setType} options={TYPE_OPTS} className="w-40" />
+          <button className="btn !py-2 font-extrabold" onClick={newProject}>+ Project</button>
           <button className="btn !bg-sun !py-2 font-extrabold" onClick={() => create(today)}>+ Item</button>
           <AccountMenu user={user} />
         </div>
@@ -150,22 +201,41 @@ export function StudioApp({ user }: { user: User }) {
         <Stat label="Selesai" value={stats.done} suffix="%" />
       </section>
 
+      {legacy && (
+        <div role="status" className="mb-5 flex flex-wrap items-center gap-2 rounded-2xl border border-ink/20 bg-sun/40 px-4 py-3 text-sm">
+          <span className="mr-auto">Ada <b>{legacy.length} item lama</b> yang masih tersimpan di browser ini dan belum masuk database.</span>
+          <button className="btn !bg-ink !text-paper" onClick={importLegacy}>Pindahkan ke database</button>
+          <button className="btn" onClick={dropLegacy}>Hapus dari browser</button>
+        </div>
+      )}
+
+      <Projects projects={projects} items={allItems} today={today} onNew={newProject} />
+
+      {/* filters only narrow the views below, not the summary above */}
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <TextInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cari item…" aria-label="Cari item" icon={<SearchIcon />} className="w-52" />
+        <Select label="Filter PIC" value={owner} onChange={setOwner} options={OWNER_OPTS} className="w-36" />
+        <Select label="Filter tipe" value={type} onChange={setType} options={TYPE_OPTS} className="w-40" />
+        {(q || owner || type) && (
+          <button className="btn" onClick={() => { setQ(""); setOwner(""); setType(""); }}>Reset filter</button>
+        )}
+        {(q || owner || type) && <span className="font-mono text-xs text-faint">{filtered.length} dari {items.length} item</span>}
+      </div>
+
       <div ref={stage}>
-        {view === "timeline" && <Timeline items={filtered} today={today} onOpen={setOpenId} />}
+        {view === "timeline" && <Timeline projects={active} items={filtered} today={today} onOpen={setOpenId} />}
         {view === "calendar" && <CalendarView items={filtered} today={today} onOpen={setOpenId} onCreate={create} />}
         {view === "board" && <Board items={filtered} today={today} onOpen={setOpenId} />}
       </div>
 
       <footer className="mt-8 flex flex-wrap items-center gap-2 font-mono text-xs text-faint">
-        <span>Data tersimpan di browser ini.</span>
         <button className="btn" onClick={exportJson}>Export JSON</button>
         <button className="btn" onClick={() => fileRef.current?.click()}>Import JSON</button>
-        <button className="btn" onClick={() => confirm("Kembalikan ke data contoh? Data saat ini akan hilang.") && actions.reset()}>Reset contoh</button>
         <input ref={fileRef} type="file" accept="application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) importJson(f); e.target.value = ""; }} />
       </footer>
 
-      {openId && items.some((i) => i.id === openId) && (
-        <ItemModal key={openId} id={openId} items={items} onClose={() => setOpenId(null)} />
+      {openId && allItems.some((i) => i.id === openId) && (
+        <ItemModal key={openId} id={openId} isNew={openId === createdId} projects={projects} items={allItems} onClose={() => { setOpenId(null); setCreatedId(null); }} />
       )}
     </main>
   );
@@ -228,127 +298,67 @@ function Stat({ label, value, suffix = "", warn }: { label: string; value: numbe
   );
 }
 
-/* ---------- item detail modal ---------- */
+/* ---------- projects strip: active cards, finished ones folded into a box on the right ---------- */
 
-function ItemModal({ id, items, onClose }: { id: string; items: Item[]; onClose: () => void }) {
-  const item = items.find((i) => i.id === id)!;
-  const [confirmDel, setConfirmDel] = useState(false);
-  const set = (p: Partial<Item>) => actions.update(id, p);
-  const groups = [...new Set(items.map((i) => i.group))];
-  const days = diffDays(item.start, item.end) + 1;
-  const status = STATUSES.find((s) => s.id === item.status)!;
-
+function Projects({ projects, items, today, onNew }: { projects: Project[]; items: Item[]; today: string; onNew: () => void }) {
+  const active = projects.filter((p) => !p.archived);
+  const archived = projects.filter((p) => p.archived);
   return (
-    <Modal label="Detail item" onClose={onClose}>
-      {(close) => (
-        <>
-          <div className="flex items-center gap-3 border-b border-ink/10 px-6 py-4">
-            <span className="font-mono text-xs text-faint">ITEM</span>
-            <Pill color={status.color} size="sm">{status.label}</Pill>
-            <span className="font-mono text-xs text-faint">{days} hari</span>
-            <button className="btn ml-auto" onClick={close} aria-label="Tutup">✕</button>
+    <section className="mb-5 flex flex-col gap-3 md:flex-row md:items-start" aria-label="Project">
+      <div className="min-w-0 flex-1">
+        <h2 className="m-0 mb-2 font-mono text-xs font-normal uppercase tracking-wider text-faint">Project aktif · {active.length}</h2>
+        {active.length ? (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {active.map((p) => {
+              const s = summarize(items.filter((i) => i.projectId === p.id), today);
+              return (
+                <Link
+                  key={p.id}
+                  href={`/studio/projects/${p.id}`}
+                  className="flex min-w-0 flex-col gap-2 rounded-2xl border border-ink/15 bg-white p-4 transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-ink hover:shadow-[0_6px_0_-2px_rgb(20_19_18/0.12)]"
+                >
+                  <span className="flex items-start gap-2">
+                    <span className="min-w-0 flex-1 truncate font-extrabold">{p.name || "Tanpa nama"}</span>
+                    {s.late > 0 && <Pill size="sm" color="#ef4444">{s.late} telat</Pill>}
+                    {s.finished && <Pill size="sm" color="#7bc47f">Siap diarsip</Pill>}
+                  </span>
+                  <span className="font-mono text-xs text-faint">
+                    {s.n} item{s.start && s.end ? ` · ${shortDate(s.start)} – ${shortDate(s.end)}` : ""}
+                  </span>
+                  <span className="mt-auto flex items-center gap-2">
+                    <span className="h-1 flex-1 overflow-hidden rounded bg-ink/10"><span className="block h-full rounded bg-ink transition-[width] duration-500" style={{ width: `${s.progress}%` }} /></span>
+                    <span className="font-mono text-xs">{s.progress}%</span>
+                  </span>
+                </Link>
+              );
+            })}
           </div>
-
-          <div className="flex flex-col gap-5 overflow-y-auto px-6 py-5">
-            <div data-stagger>
-              <input
-                className="field-ghost w-full text-2xl font-extrabold tracking-tight"
-                value={item.title}
-                onChange={(e) => set({ title: e.target.value })}
-                aria-label="Judul"
-                placeholder="Judul item"
-                autoFocus
-              />
-            </div>
-
-            <Field label="Deskripsi" className="" >
-              <div data-stagger>
-                <TextArea
-                  rows={4}
-                  value={item.description}
-                  onChange={(e) => set({ description: e.target.value })}
-                  placeholder="Tulis detail: tujuan, brief, link referensi, hal yang perlu disiapkan…"
-                  aria-label="Deskripsi"
-                />
-              </div>
-            </Field>
-
-            <div className="grid gap-5 sm:grid-cols-2" data-stagger>
-              <Field label="Status">
-                <div className="flex flex-wrap gap-1.5">
-                  {STATUSES.map((s) => (
-                    <Pill key={s.id} color={s.color} selected={item.status === s.id} onClick={() => set({ status: s.id as Status })}>{s.label}</Pill>
-                  ))}
-                </div>
-              </Field>
-              <Field label="Tipe">
-                <div className="flex flex-wrap gap-1.5">
-                  {TYPES.map((t) => (
-                    <Pill key={t.id} selected={item.type === t.id} onClick={() => set({ type: t.id as ItemType })}>{t.label}</Pill>
-                  ))}
-                </div>
-              </Field>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2" data-stagger>
-              <Field label="Mulai">
-                <DatePicker
-                  label="Tanggal mulai"
-                  value={item.start}
-                  // keep the duration when the start moves
-                  onChange={(d) => set({ start: d, end: addDays(d, diffDays(item.start, item.end)) })}
-                />
-              </Field>
-              <Field label="Selesai">
-                <DatePicker label="Tanggal selesai" value={item.end} min={item.start} onChange={(d) => set({ end: d })} />
-              </Field>
-              <Field label="PIC">
-                <Select label="PIC" value={item.owner} onChange={(v) => set({ owner: v })} options={[...new Set([...OWNERS, item.owner])].map((o) => ({ value: o, label: o }))} />
-              </Field>
-              <Field label="Channel">
-                <Select label="Channel" value={item.channel} onChange={(v) => set({ channel: v })} options={[...new Set([...CHANNELS, item.channel])].map((c) => ({ value: c, label: c === "-" ? "Tanpa channel" : c }))} />
-              </Field>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2" data-stagger>
-              <Field label="Proyek / kampanye (baris di timeline)">
-                <TextInput value={item.group} onChange={(e) => set({ group: e.target.value })} aria-label="Proyek atau kampanye" />
-                <div className="flex flex-wrap gap-1.5">
-                  {groups.filter((g) => g !== item.group).map((g) => (
-                    <Pill key={g} size="sm" onClick={() => set({ group: g })}>{g}</Pill>
-                  ))}
-                </div>
-              </Field>
-              <Field label={`Progres · ${item.progress}%`}>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  className="range"
-                  style={{ "--p": `${item.progress}%` } as React.CSSProperties}
-                  value={item.progress}
-                  onChange={(e) => set({ progress: +e.target.value })}
-                  aria-label="Progres"
-                />
-              </Field>
-            </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-dashed border-ink/25 p-4 text-sm">
+            <span className="mr-auto text-faint">Belum ada project aktif. Buat project, lalu tambahkan item di dalamnya.</span>
+            <button className="btn" onClick={onNew}>+ Project</button>
+            {!projects.length && <button className="btn" onClick={() => actions.load(sampleData(today), false)}>Isi data contoh</button>}
           </div>
+        )}
+      </div>
 
-          <div className="flex items-center justify-between border-t border-ink/10 px-6 py-4">
-            {confirmDel ? (
-              <span className="flex items-center gap-2 text-sm">
-                Hapus permanen?
-                <button className="btn !border-red-600 !bg-red-600 !text-white" onClick={() => { actions.remove(id); onClose(); }}>Ya, hapus</button>
-                <button className="btn" onClick={() => setConfirmDel(false)}>Batal</button>
-              </span>
-            ) : (
-              <button className="btn text-red-700" onClick={() => setConfirmDel(true)}>Hapus item</button>
-            )}
-            <button className="btn !bg-ink !text-paper" onClick={close}>Selesai</button>
-          </div>
-        </>
-      )}
-    </Modal>
+      <details className="group w-full shrink-0 rounded-2xl border border-ink/15 bg-white md:mt-6 md:w-60">
+        <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-sm font-bold [&::-webkit-details-marker]:hidden">
+          <span className="size-2 rounded-full bg-[#7bc47f]" />
+          Selesai
+          <span className="font-mono text-xs font-normal text-faint">{archived.length}</span>
+          <svg className="ml-auto text-faint transition-transform duration-300 group-open:rotate-180" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 8l5 5 5-5" /></svg>
+        </summary>
+        <div className="flex max-h-72 flex-col gap-0.5 overflow-y-auto border-t border-ink/10 p-1.5">
+          {archived.map((p) => (
+            <Link key={p.id} href={`/studio/projects/${p.id}`} className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm hover:bg-sun/50">
+              <span className="min-w-0 flex-1 truncate">{p.name || "Tanpa nama"}</span>
+              <span className="font-mono text-[10px] text-faint">{items.filter((i) => i.projectId === p.id).length} item</span>
+            </Link>
+          ))}
+          {!archived.length && <p className="m-0 px-2.5 py-2 text-xs text-faint">Belum ada project yang diarsip.</p>}
+        </div>
+      </details>
+    </section>
   );
 }

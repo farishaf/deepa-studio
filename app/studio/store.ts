@@ -1,196 +1,165 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import * as db from "./actions";
+import { newId, type Item, type Project, type StudioData } from "./model";
 
-/* ---------- types ---------- */
+export * from "./model";
 
-export const STATUSES = [
-  { id: "idea", label: "Ide", color: "#b9b4ab" },
-  { id: "planned", label: "Direncanakan", color: "#7fb8e6" },
-  { id: "doing", label: "Dikerjakan", color: "#f2d338" },
-  { id: "review", label: "Review", color: "#f0a35e" },
-  { id: "done", label: "Selesai", color: "#7bc47f" },
-] as const;
-export type Status = (typeof STATUSES)[number]["id"];
+/* ---------- store ----------
+ * The database is the source of truth; the page passes its rows in through `hydrate`.
+ * Edits show instantly, then are saved in the background: one server call at a time (in order),
+ * and rapid edits to the same record (typing a title) are merged into one save after a short pause. */
 
-export const TYPES = [
-  { id: "content", label: "Konten" },
-  { id: "marketing", label: "Marketing" },
-  { id: "project", label: "Proyek klien" },
-  { id: "internal", label: "Internal" },
-] as const;
-export type ItemType = (typeof TYPES)[number]["id"];
-
-export const OWNERS = ["Faris", "Herlina", "Tim"] as const;
-export const CHANNELS = ["Instagram", "TikTok", "LinkedIn", "Blog", "WhatsApp", "Website", "-"] as const;
-
-export type Item = {
-  id: string;
-  title: string;
-  type: ItemType;
-  status: Status;
-  group: string; // project / campaign name → Gantt row group
-  owner: string;
-  channel: string;
-  start: string; // YYYY-MM-DD
-  end: string; // inclusive
-  progress: number; // 0-100
-  description: string;
-};
-
-/* ---------- date helpers (UTC day math, timezone-safe) ---------- */
-
-const DAY = 86400000;
-export const toDay = (iso: string) => Math.floor(Date.parse(iso + "T00:00:00Z") / DAY);
-export const fromDay = (n: number) => new Date(n * DAY).toISOString().slice(0, 10);
-export const addDays = (iso: string, n: number) => fromDay(toDay(iso) + n);
-export const diffDays = (a: string, b: string) => toDay(b) - toDay(a);
-export const todayISO = () => {
-  const d = new Date();
-  return fromDay(Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / DAY));
-};
-export const dow = (iso: string) => new Date(iso + "T00:00:00Z").getUTCDay(); // 0 = Sunday
-
-/* ---------- store ---------- */
-
-type State = { items: Item[]; ready: boolean };
-const KEY = "deepa-studio:v1";
-const SERVER: State = { items: [], ready: false };
+type State = StudioData & { ready: boolean };
+const SERVER: State = { projects: [], items: [], ready: false };
 
 let state: State = SERVER;
-let loaded = false;
 const listeners = new Set<() => void>();
 
-function seed(): Item[] {
-  const t = todayISO();
-  const mk = (
-    n: number,
-    title: string,
-    type: ItemType,
-    status: Status,
-    group: string,
-    owner: string,
-    channel: string,
-    off: number,
-    len: number,
-    progress: number,
-    description = "",
-  ): Item => ({
-    id: "seed" + n,
-    title,
-    type,
-    status,
-    group,
-    owner,
-    channel,
-    start: addDays(t, off),
-    end: addDays(t, off + len - 1),
-    progress,
-    description,
-  });
-  return [
-    mk(1, "Riset kompetitor & audiens", "marketing", "done", "Kampanye Q1", "Herlina", "-", -9, 4, 100, "Petakan 5 kompetitor lokal: gaya visual, frekuensi posting, dan celah yang bisa kita isi."),
-    mk(2, "Kalender konten 1 bulan", "marketing", "doing", "Kampanye Q1", "Herlina", "-", -3, 6, 60, "Tema bulan ini: before/after brand UMKM.\nTarget 12 posting: 6 Reels, 4 carousel, 2 artikel."),
-    mk(3, "Reels: proses bikin logo", "content", "planned", "Kampanye Q1", "Herlina", "Instagram", 4, 2, 0, "Video 30–45 detik: dari sketsa kasar sampai logo final. Musik santai, teks singkat."),
-    mk(4, "Carousel: 5 tanda website perlu redesign", "content", "idea", "Kampanye Q1", "Faris", "Instagram", 7, 3, 0),
-    mk(5, "Artikel blog: kenapa UMKM butuh landing page", "content", "planned", "Kampanye Q1", "Faris", "Blog", 9, 4, 0),
-    mk(6, "Discovery & wireframe", "project", "done", "Klien: Kopi Senja", "Faris", "-", -8, 5, 100, "Workshop kebutuhan, sitemap, dan wireframe halaman utama disetujui klien."),
-    mk(7, "Desain UI & brand kit", "project", "doing", "Klien: Kopi Senja", "Herlina", "-", -2, 7, 45),
-    mk(8, "Development & integrasi", "project", "planned", "Klien: Kopi Senja", "Faris", "-", 5, 9, 0),
-    mk(9, "Review & rilis", "project", "idea", "Klien: Kopi Senja", "Tim", "-", 14, 3, 0),
-    mk(10, "Rapikan portfolio studio", "internal", "review", "Internal", "Tim", "Website", -1, 5, 80, "Tambah 3 studi kasus terbaru dan perbarui foto tim."),
-    mk(11, "Template proposal & invoice", "internal", "planned", "Internal", "Tim", "-", 3, 4, 0),
-  ];
-}
-
-// older saved data used `notes`; fold it into `description`
-export function normalize(raw: unknown): Item[] {
-  return (raw as (Item & { notes?: string })[]).map(({ notes, ...i }) => ({ ...i, description: i.description ?? notes ?? "" }));
-}
-
-function load() {
-  if (loaded || typeof window === "undefined") return;
-  loaded = true;
-  let items: Item[] | null = null;
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) items = normalize(JSON.parse(raw));
-  } catch {}
-  state = { items: items ?? seed(), ready: true };
-}
-
-function commit(items: Item[]) {
-  state = { items, ready: true };
-  try {
-    localStorage.setItem(KEY, JSON.stringify(items));
-  } catch {}
+function set(next: Partial<StudioData>) {
+  state = { ...state, ...next, ready: true };
   listeners.forEach((l) => l());
 }
 
-function subscribe(cb: () => void) {
-  listeners.add(cb);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key !== KEY) return;
-    try {
-      state = { items: e.newValue ? normalize(JSON.parse(e.newValue)) : seed(), ready: true };
-      cb();
-    } catch {}
-  };
-  window.addEventListener("storage", onStorage);
-  return () => {
-    listeners.delete(cb);
-    window.removeEventListener("storage", onStorage);
-  };
+/** Called by each studio page with the rows the server rendered. Client-only: the module is shared between requests on the server.
+ *  While edits are still on their way to the database, the rows may predate them, so the local state is kept. */
+export function hydrate(data: StudioData) {
+  if (typeof window !== "undefined" && !pending.size && !inflight) state = { ...data, ready: true };
 }
 
 export function useStudio() {
   return useSyncExternalStore(
-    subscribe,
-    () => {
-      load();
-      return state;
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
     },
+    () => state,
     () => SERVER,
   );
 }
 
+/* ---------- save queue ---------- */
+
+let chain: Promise<unknown> = Promise.resolve();
+let failed = false;
+let inflight = 0;
+const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => Promise<unknown>; after?: string }>();
+
+function queue(run: () => Promise<unknown>) {
+  inflight++;
+  chain = chain.then(run).finally(() => inflight--).catch((e) => {
+    console.error(e);
+    if (!failed) {
+      failed = true;
+      alert("Gagal menyimpan perubahan ke database. Muat ulang halaman untuk melihat data terakhir yang tersimpan.");
+    }
+  });
+  return chain;
+}
+function flush(key: string) {
+  const p = pending.get(key);
+  if (!p) return;
+  clearTimeout(p.timer);
+  pending.delete(key);
+  if (p.after) flush(p.after); // a new item's project must reach the database first
+  queue(p.run);
+}
+function later(key: string, run: () => Promise<unknown>, after?: string) {
+  clearTimeout(pending.get(key)?.timer);
+  pending.set(key, { run, after, timer: setTimeout(() => flush(key), 500) });
+}
+function cancel(key: string) {
+  clearTimeout(pending.get(key)?.timer);
+  pending.delete(key);
+}
+
+// Leaving with unsaved edits: send them now and ask the browser to hold the page.
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", (e) => {
+    if (!pending.size) return;
+    [...pending.keys()].forEach(flush);
+    e.preventDefault();
+  });
+}
+
+const saveItem = (i: Item) => later("i:" + i.id, () => db.saveItem(i), "p:" + i.projectId);
+const saveProject = (p: Project) => later("p:" + p.id, () => db.saveProject(p));
+
+/* ---------- actions ---------- */
+
 export const actions = {
+  addProject(partial: Partial<Project> = {}): string {
+    const p: Project = { id: newId(), name: "Project baru", description: "", archived: false, ...partial };
+    set({ projects: [...state.projects, p] });
+    saveProject(p);
+    return p.id;
+  },
+  updateProject(id: string, patch: Partial<Project>) {
+    const projects = state.projects.map((p) => (p.id === id ? { ...p, ...patch, id } : p));
+    set({ projects });
+    saveProject(projects.find((p) => p.id === id)!);
+  },
+  removeProject(id: string) {
+    state.items.filter((i) => i.projectId === id).forEach((i) => cancel("i:" + i.id));
+    cancel("p:" + id);
+    set({ projects: state.projects.filter((p) => p.id !== id), items: state.items.filter((i) => i.projectId !== id) });
+    queue(() => db.deleteProject(id));
+  },
+
+  /** Needs a project; when none exists yet, a "Umum" project is made for it. */
   add(partial: Partial<Item> & { start: string }): string {
-    const id = "i" + Math.random().toString(36).slice(2, 9);
+    const projectId = partial.projectId ?? state.projects[0]?.id ?? actions.addProject({ name: "Umum" });
     const item: Item = {
-      id,
+      id: newId(),
       title: "Item baru",
       type: "content",
       status: "idea",
-      group: "Umum",
       owner: "Tim",
       channel: "-",
       end: partial.start,
       progress: 0,
       description: "",
       ...partial,
+      projectId,
     };
-    commit([...state.items, item]);
-    return id;
+    set({ items: [...state.items, item] });
+    saveItem(item);
+    return item.id;
   },
   update(id: string, patch: Partial<Item>) {
-    commit(
-      state.items.map((i) => {
-        if (i.id !== id) return i;
-        const n = { ...i, ...patch };
-        if (n.end < n.start) n.end = n.start;
-        if (patch.status === "done") n.progress = 100;
-        return n;
-      }),
-    );
+    let saved: Item | undefined;
+    const items = state.items.map((i) => {
+      if (i.id !== id) return i;
+      const n = { ...i, ...patch, id };
+      if (n.end < n.start) n.end = n.start;
+      if (patch.status === "done") n.progress = 100;
+      return (saved = n);
+    });
+    set({ items });
+    if (saved) saveItem(saved);
   },
   remove(id: string) {
-    commit(state.items.filter((i) => i.id !== id));
+    cancel("i:" + id);
+    set({ items: state.items.filter((i) => i.id !== id) });
+    queue(() => db.deleteItem(id));
   },
-  replaceAll(items: Item[]) {
-    commit(normalize(items));
+
+  /** Sends every waiting edit and resolves once the database has them all. Await it before moving
+   *  to another studio page, whose server render reads the database. */
+  settle() {
+    [...pending.keys()].forEach(flush);
+    return chain;
   },
-  reset() {
-    commit(seed());
+
+  /** Saves a whole data set (sample data, an import); `replace` wipes what is there first. */
+  async load(data: StudioData, replace: boolean) {
+    [...pending.keys()].forEach(flush);
+    let fresh: StudioData | undefined;
+    await queue(async () => {
+      fresh = await db.importStudio(data, replace);
+    });
+    if (fresh) set(fresh);
+    return !!fresh;
   },
 };
